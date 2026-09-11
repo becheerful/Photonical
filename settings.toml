@@ -1,5 +1,5 @@
-screen_width = 982.0
-screen_height = 704.0
+screen_width = 919.0
+screen_height = 613.0
 fullscreen_type = "Windowed"
 font = "/resources/assets/fonts/ScienceGothic-Regular.ttf"
 ui_mouse_wheel_sensitivity = 0.5

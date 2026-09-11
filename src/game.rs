@@ -122,7 +122,10 @@ impl EventHandler for GameHandler {
     }
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
-        self.state.draw(&mut self.data, ctx)?;
+        let mut canvas = ggez::graphics::Canvas::from_frame(&ctx.gfx, ggez::graphics::Color::WHITE);
+        canvas.set_sampler(ggez::graphics::Sampler::nearest_clamp());
+        self.state.draw(&mut self.data, ctx, &mut canvas)?;
+        canvas.finish(&mut ctx.gfx)?;
         Ok(())
     }
 

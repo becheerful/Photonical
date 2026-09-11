@@ -124,12 +124,4 @@ impl Atlas {
                 vec![],
             ))
     }
-
-    pub fn get_ui_uv<T: crate::ui::UI>(&self) -> GameResult<&Rect> {
-        let path = T::get_texture_path();
-        self.uv_map.get(path).ok_or(GameError::ResourceNotFound(
-            format!("Texture {path} not found in atlas"),
-            vec![],
-        ))
-    }
 }

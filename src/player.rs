@@ -1,6 +1,6 @@
 use ggez::{glam::Vec2, input::keyboard::KeyCode};
 
-use crate::{Settings, ui::PlayerUI, world::GridMap};
+use crate::{Settings, world::GridMap};
 
 const MIN_ZOOM: f32 = 1.0;
 const MAX_ZOOM: f32 = 2.0;
@@ -89,33 +89,37 @@ impl Camera {
 
 pub struct Player {
     pub camera: Camera,
-    pub ui: PlayerUI,
+    pub ui: crate::ui::PlayerUI,
 }
 
 impl Player {
     pub fn new(
+        ctx: &ggez::Context,
         world: &crate::world::World,
         atlas: &crate::res::Atlas,
         settings: &Settings,
     ) -> Self {
         Self {
             camera: Camera::new(&world.map, settings),
-            ui: PlayerUI::new(atlas, settings),
+            ui: crate::ui::PlayerUI::new(ctx, atlas, settings),
         }
     }
 
-    pub fn draw(
-        &self,
-        ctx: &ggez::Context,
-        canvas: &mut ggez::graphics::Canvas,
+    pub fn update(
+        &mut self,
+        ctx: &mut ggez::Context,
         atlas: &crate::res::Atlas,
-    ) -> ggez::GameResult {
-        self.ui.draw(ctx, canvas, atlas)?;
-        Ok(())
+        cur_block: &mut Option<u32>,
+    ) {
+        self.camera.update();
+        self.ui.update(ctx, atlas, cur_block);
+    }
+
+    pub fn draw(&mut self, canvas: &mut ggez::graphics::Canvas) {
+        self.ui.draw(canvas);
     }
 
     pub fn resize_event(&mut self, map: &GridMap, new_width: f32, new_height: f32) {
         self.camera.resize_event(map, new_width, new_height);
-        self.ui.resize_event(new_width, new_height);
     }
 }

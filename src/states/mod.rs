@@ -8,7 +8,12 @@ pub mod playing;
 pub trait State {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult;
 
-    fn draw(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult;
+    fn draw(
+        &mut self,
+        data: &mut SharedData,
+        ctx: &mut Context,
+        canvas: &mut ggez::graphics::Canvas,
+    ) -> GameResult;
 
     fn window_resize(
         &mut self,

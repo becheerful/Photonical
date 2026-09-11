@@ -42,12 +42,7 @@ fn init_game(ctx: &mut ggez::Context, settings: Settings) -> GameResult<game::Ga
         .expect("Error during Lua API initialization");
 
     // initialize the atlas
-    let mut paths_list = defs::get_paths(&reg);
-    for path in ui::PlayerUI::collect_ui_paths() {
-        paths_list.insert(path);
-    }
-
-    let atlas = res::Atlas::new(&ctx, &paths_list)?;
+    let atlas = res::Atlas::new(&ctx, &defs::get_paths(&reg))?;
 
     // link everything
     defs::gen_uv_cache(&mut reg, &atlas)?;

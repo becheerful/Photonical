@@ -10,7 +10,12 @@ impl super::State for MainMenuState {
         Ok(())
     }
 
-    fn draw(&mut self, _data: &mut SharedData, _ctx: &mut Context) -> GameResult {
+    fn draw(
+        &mut self,
+        _data: &mut SharedData,
+        _ctx: &mut Context,
+        _canvas: &mut ggez::graphics::Canvas,
+    ) -> GameResult {
         Ok(())
     }
 

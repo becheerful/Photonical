@@ -37,7 +37,7 @@ impl PlayingState {
             cur_block: None,
             dynamic_layer: InstanceArray::new(ctx, data.atlas.image.clone()),
             static_layer: PlayingState::make_static_layer(ctx, &mut data.ecs, &data.atlas.image)?,
-            player: Player::new(&world, &data.atlas, &data.settings),
+            player: Player::new(ctx, &world, &data.atlas, &data.settings),
             world,
             left_button_pressed: false,
         })
@@ -361,7 +361,7 @@ impl PlayingState {
 
 impl super::State for PlayingState {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
-        self.player.camera.update();
+        self.player.update(ctx, &data.atlas, &mut self.cur_block);
 
         if let Err(e) = data.script_engine.run_update_function(
             &mut data.ecs,
@@ -374,20 +374,24 @@ impl super::State for PlayingState {
         Ok(())
     }
 
-    fn draw(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
-        let scale = ggez::glam::Vec2::splat(self.player.camera.zoom);
+    fn draw(
+        &mut self,
+        data: &mut SharedData,
+        ctx: &mut Context,
+        canvas: &mut ggez::graphics::Canvas,
+    ) -> GameResult {
+        let draw_param = DrawParam::new()
+            .dest(-self.player.camera.pos)
+            .scale(ggez::glam::Vec2::splat(self.player.camera.zoom));
 
-        let mut canvas = ggez::graphics::Canvas::from_frame(ctx, Color::WHITE);
-        canvas.set_sampler(ggez::graphics::Sampler::nearest_clamp());
-
-        let draw_param = DrawParam::new().dest(-self.player.camera.pos).scale(scale);
-
-        self.static_layer.draw(&mut canvas, draw_param);
-        self.dynamic_layer.draw(&mut canvas, draw_param);
+        self.static_layer.draw(canvas, draw_param);
+        self.dynamic_layer.draw(canvas, draw_param);
 
         for beam in &self.world.connections {
             canvas.draw(beam, draw_param);
         }
+
+        self.player.draw(canvas);
 
         if data.settings.show_fps {
             canvas.draw(
@@ -398,26 +402,18 @@ impl super::State for PlayingState {
             );
         }
 
-        // should be last because of scissors
-        self.player.draw(ctx, &mut canvas, &data.atlas)?;
-        canvas.finish(ctx)?;
-
         Ok(())
     }
 
     fn window_resize(
         &mut self,
-        data: &mut SharedData,
+        _data: &mut SharedData,
         _ctx: &mut Context,
         new_width: f32,
         new_height: f32,
     ) -> GameResult {
-        data.settings.screen_width = new_width;
-        data.settings.screen_height = new_height;
-
         self.player
             .resize_event(&self.world.map, new_width, new_height);
-
         Ok(())
     }
 
@@ -465,22 +461,13 @@ impl super::State for PlayingState {
 
     fn mouse_motion_event(
         &mut self,
-        data: &mut SharedData,
+        _data: &mut SharedData,
         _ctx: &mut Context,
-        x: f32,
-        y: f32,
+        _x: f32,
+        _y: f32,
         _dx: f32,
-        dy: f32,
+        _dy: f32,
     ) -> GameResult {
-        if self.left_button_pressed {
-            self.player.ui.block_list.mouse_motion_event(
-                data.settings.ui_mouse_wheel_sensitivity,
-                x,
-                y,
-                dy,
-            );
-        }
-
         Ok(())
     }
 
@@ -495,18 +482,6 @@ impl super::State for PlayingState {
         match button {
             MouseButton::Left => {
                 self.left_button_pressed = true;
-
-                let index = self
-                    .player
-                    .ui
-                    .block_list
-                    .mouse_button_down_event(&data.settings, ggez::glam::Vec2::new(mx, my));
-
-                if index != None {
-                    self.cur_block = index;
-                    return Ok(());
-                }
-
                 let (x, y) = self.point_to_block_pos(mx, my);
                 self.handle_click_on_block(data, ctx, x, y, ctx.time.delta().as_secs_f32())?;
             }
@@ -568,22 +543,16 @@ impl super::State for PlayingState {
     fn mouse_wheel_event(
         &mut self,
         data: &mut SharedData,
-        ctx: &mut Context,
+        _ctx: &mut Context,
         _x: f32,
         y: f32,
     ) -> GameResult {
-        if !self.player.ui.block_list.scroll(
-            data.settings.aspect_mouse_wheel_sensitivity,
-            ctx.mouse.position(),
-            y,
-        ) {
-            self.player.camera.change_zoom(y, &data.settings);
-            self.player.camera.resize_event(
-                &self.world.map,
-                data.settings.screen_width,
-                data.settings.screen_height,
-            );
-        }
+        self.player.camera.change_zoom(y, &data.settings);
+        self.player.camera.resize_event(
+            &self.world.map,
+            data.settings.screen_width,
+            data.settings.screen_height,
+        );
 
         Ok(())
     }
