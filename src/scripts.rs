@@ -5,6 +5,7 @@ use mlua::AnyUserData;
 use crate::{
     defs::registry,
     ecs::{BlockType, Ecs, NetNode, Position},
+    ui::UiConstructor,
     world::World,
 };
 
@@ -17,16 +18,29 @@ mod param {
     pub const POSITION: &str = "pos";
 }
 
-pub mod functions {
-    pub const INIT: &str = "init";
-    pub const UPDATE: &str = "update";
-    pub const MOUSE_BUTTON_DOWN: &str = "on_mouse_button_down";
-    pub const MOUSE_BUTTON_UP: &str = "on_mouse_button_up";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LuaFunction {
+    Init,
+    Update,
+    MouseButtonDown,
+    MouseButtonUp,
+}
+
+impl ToString for LuaFunction {
+    fn to_string(&self) -> String {
+        match self {
+            Self::Init => "init".to_owned(),
+            Self::Update => "update".to_owned(),
+            Self::MouseButtonDown => "on_mouse_button_down".to_owned(),
+            Self::MouseButtonUp => "on_mouse_button_up".to_owned(),
+        }
+    }
 }
 
 pub struct ScriptEngine {
     lua: mlua::Lua,
-    scripts: HashMap<String, HashMap<u32, mlua::Function>>,
+    scripts: HashMap<LuaFunction, HashMap<u32, mlua::RegistryKey>>,
+    init_scripts: Vec<mlua::RegistryKey>,
 }
 
 impl ScriptEngine {
@@ -34,6 +48,7 @@ impl ScriptEngine {
         Self {
             lua: mlua::Lua::new(),
             scripts: HashMap::new(),
+            init_scripts: Vec::new(),
         }
     }
 
@@ -71,37 +86,50 @@ impl ScriptEngine {
     }
 
     pub fn init_api(&mut self) -> mlua::Result<()> {
-        let get_name = self.lua.create_function(move |_, raw_id: u32| {
-            Ok(registry()
-                .get_block_directly(raw_id)
-                .or(Err(mlua::Error::RuntimeError(
-                    "The block with this raw ID was not found".to_owned(),
-                )))?
-                .name
-                .clone())
-        })?;
+        let api = self.lua.create_table()?;
+        let ui = self.lua.create_table()?;
 
-        let get_block_str_id = self.lua.create_function(move |_, raw_id: u32| {
-            Ok(registry()
-                .get_block_directly(raw_id)
-                .or(Err(mlua::Error::RuntimeError(
-                    "The block with this raw ID was not found".to_owned(),
-                )))?
-                .id
-                .clone())
-        })?;
+        api.set(
+            "get_name",
+            self.lua.create_function(move |_, raw_id: u32| {
+                Ok(registry()
+                    .get_block_directly(raw_id)
+                    .or(Err(mlua::Error::RuntimeError(
+                        "The block with this raw ID was not found".to_owned(),
+                    )))?
+                    .name
+                    .clone())
+            })?,
+        )?;
 
-        let get_size = self.lua.create_function(move |_, raw_id: u32| {
-            Ok(registry()
-                .get_block_directly(raw_id)
-                .or(Err(mlua::Error::RuntimeError(
-                    "The block with this raw ID was not found".to_owned(),
-                )))?
-                .size
-                .clone())
-        })?;
+        api.set(
+            "get_block_str_id",
+            self.lua.create_function(move |_, raw_id: u32| {
+                Ok(registry()
+                    .get_block_directly(raw_id)
+                    .or(Err(mlua::Error::RuntimeError(
+                        "The block with this raw ID was not found".to_owned(),
+                    )))?
+                    .id
+                    .clone())
+            })?,
+        )?;
 
-        let get_entity_at =
+        api.set(
+            "get_size",
+            self.lua.create_function(move |_, raw_id: u32| {
+                Ok(registry()
+                    .get_block_directly(raw_id)
+                    .or(Err(mlua::Error::RuntimeError(
+                        "The block with this raw ID was not found".to_owned(),
+                    )))?
+                    .size
+                    .clone())
+            })?,
+        )?;
+
+        api.set(
+            "get_entity_at",
             self.lua
                 .create_function(move |_, (world, x, y): (AnyUserData, u16, u16)| {
                     world.borrow_scoped(|world: &World| {
@@ -113,9 +141,11 @@ impl ScriptEngine {
 
                         0
                     })
-                })?;
+                })?,
+        )?;
 
-        let get_entity_table =
+        api.set(
+            "get_entity_table",
             self.lua
                 .create_function(move |lua, (ecs, entity): (AnyUserData, u64)| {
                     ecs.borrow_scoped(|ecs: &Ecs| {
@@ -131,9 +161,11 @@ impl ScriptEngine {
 
                         Ok(mlua::Value::Nil)
                     })?
-                })?;
+                })?,
+        )?;
 
-        let get_block_at =
+        api.set(
+            "get_block_at",
             self.lua
                 .create_function(move |lua, (world, x, y): (AnyUserData, u16, u16)| {
                     world.borrow_scoped(|world: &World| {
@@ -155,9 +187,11 @@ impl ScriptEngine {
 
                         Ok(table)
                     })?
-                })?;
+                })?,
+        )?;
 
-        let get_imbalance =
+        api.set(
+            "get_imbalance",
             self.lua
                 .create_function(move |_, (world, net_id): (AnyUserData, u32)| {
                     world.borrow_scoped(|world: &World| {
@@ -167,49 +201,58 @@ impl ScriptEngine {
                             None => mlua::Value::Nil,
                         }
                     })
-                })?;
+                })?,
+        )?;
 
-        let get_world_width = self.lua.create_function(move |_, world: AnyUserData| {
-            world.borrow_scoped(|world: &World| world.map.width)
-        })?;
+        api.set(
+            "get_world_width",
+            self.lua.create_function(move |_, world: AnyUserData| {
+                world.borrow_scoped(|world: &World| world.map.width)
+            })?,
+        )?;
 
-        let get_world_height = self.lua.create_function(move |_, world: AnyUserData| {
-            world.borrow_scoped(|world: &World| world.map.height)
-        })?;
+        api.set(
+            "get_world_height",
+            self.lua.create_function(move |_, world: AnyUserData| {
+                world.borrow_scoped(|world: &World| world.map.height)
+            })?,
+        )?;
 
-        self.lua.globals().set("get_name", get_name)?;
-        // Gets the block's string ID in the registry
-        self.lua
-            .globals()
-            .set("get_block_str_id", get_block_str_id)?;
-        self.lua.globals().set("get_size", get_size)?;
-        self.lua.globals().set("get_entity_at", get_entity_at)?;
-        self.lua
-            .globals()
-            .set("get_entity_table", get_entity_table)?;
-        self.lua.globals().set("get_block_at", get_block_at)?;
-        // Gets the total network imbalance divided by the number of energy storages
-        self.lua.globals().set("get_imbalance", get_imbalance)?;
-        self.lua.globals().set("get_world_width", get_world_width)?;
-        self.lua
-            .globals()
-            .set("get_world_height", get_world_height)?;
+        ui.set(
+            "text",
+            self.lua
+                .create_function(move |_, (ui, text): (AnyUserData, String)| {
+                    ui.borrow_mut_scoped(|ui: &mut UiConstructor| {
+                        ui.text(text);
+                    })
+                })?,
+        )?;
+
+        self.lua.globals().set("api", api)?;
+        self.lua.globals().set("ui", ui)?;
 
         Ok(())
     }
 
-    fn load_lua_function(&mut self, env: &mlua::Table, block_id: u32, name: &str) {
-        if let Ok(v) = env.get::<mlua::Value>(name) {
+    fn load_lua_function(
+        &mut self,
+        env: &mlua::Table,
+        block_id: u32,
+        name: LuaFunction,
+    ) -> mlua::Result<()> {
+        if let Ok(v) = env.get::<mlua::Value>(name.to_string()) {
             if let Some(f) = v.as_function() {
                 self.scripts
-                    .entry(name.to_owned())
-                    .or_insert(HashMap::new())
-                    .insert(block_id, f.to_owned());
+                    .entry(name)
+                    .or_default()
+                    .insert(block_id, self.lua.create_registry_value(f)?);
             }
         }
+
+        Ok(())
     }
 
-    pub fn load_scripts(&mut self, block_id: u32, code: &str) -> mlua::Result<()> {
+    fn create_env_for_code(&self, code: &str) -> mlua::Result<mlua::Table> {
         let mtable = self.lua.create_table()?;
         mtable.set("__index", &self.lua.globals())?;
 
@@ -217,12 +260,26 @@ impl ScriptEngine {
         env.set_metatable(Some(mtable));
 
         self.lua.load(code).set_environment(env.clone()).exec()?;
+        Ok(env)
+    }
 
-        self.load_lua_function(&env, block_id, functions::INIT);
-        self.load_lua_function(&env, block_id, functions::UPDATE);
-        self.load_lua_function(&env, block_id, functions::MOUSE_BUTTON_DOWN);
-        self.load_lua_function(&env, block_id, functions::MOUSE_BUTTON_UP);
+    pub fn load_init_script(&mut self, code: &str) -> mlua::Result<()> {
+        let env = self.create_env_for_code(code)?;
+        if let Ok(v) = env.get::<mlua::Value>("on_init") {
+            if let Some(f) = v.as_function() {
+                self.init_scripts.push(self.lua.create_registry_value(f)?);
+            }
+        }
 
+        Ok(())
+    }
+
+    pub fn load_scripts(&mut self, block_id: u32, code: &str) -> mlua::Result<()> {
+        let env = self.create_env_for_code(code)?;
+        self.load_lua_function(&env, block_id, LuaFunction::Init)?;
+        self.load_lua_function(&env, block_id, LuaFunction::Update)?;
+        self.load_lua_function(&env, block_id, LuaFunction::MouseButtonDown)?;
+        self.load_lua_function(&env, block_id, LuaFunction::MouseButtonUp)?;
         Ok(())
     }
 
@@ -259,15 +316,33 @@ impl ScriptEngine {
         Ok(block_table)
     }
 
-    pub fn run_lua_function(
+    pub fn run_init_functions(
         &mut self,
         ecs: &mut Ecs,
-        name: &str,
-        world: &mut crate::world::World,
+        ui: &mut UiConstructor,
+    ) -> mlua::Result<()> {
+        for key in &self.init_scripts {
+            let func = self.lua.registry_value::<mlua::Function>(key)?;
+            self.lua.scope(|scope| {
+                let ecs_ud = scope.create_any_userdata_ref(ecs)?;
+                let ui_ud = scope.create_any_userdata_ref_mut(ui)?;
+                func.call::<()>((ecs_ud, ui_ud))
+            })?;
+        }
+
+        Ok(())
+    }
+
+    pub fn run_lua_function(
+        &mut self,
+        name: LuaFunction,
+        ecs: &mut Ecs,
+        world: &mut World,
+        ui: &mut UiConstructor,
         index: usize,
         dt: f32,
     ) -> mlua::Result<()> {
-        let Some(func_groups) = self.scripts.get(name) else {
+        let Some(fn_group) = self.scripts.get(&name) else {
             return Ok(());
         };
 
@@ -281,8 +356,11 @@ impl ScriptEngine {
             &mut crate::ecs::Table,
             Option<&NetNode>,
         )>(entity)
-        { // Why, `cargo fmt`?
-            let Some(func) = func_groups.get(&id.0) else {
+        {
+            let Some(func) = fn_group
+                .get(&id.0)
+                .and_then(|k| self.lua.registry_value::<mlua::Function>(k).ok())
+            else {
                 return Ok(());
             };
 
@@ -302,20 +380,23 @@ impl ScriptEngine {
             self.lua.scope(|scope| {
                 let world_ud = scope.create_any_userdata_ref(world)?;
                 let ecs_ud = scope.create_any_userdata_ref(ecs)?;
-                func.call::<()>((world_ud, ecs_ud, table, dt))
+                let ui_ud = scope.create_any_userdata_ref(ui)?;
+                func.call::<()>((world_ud, ecs_ud, ui_ud, table, dt))
             })?;
         }
 
         Ok(())
     }
 
-    pub fn run_update_function(
+    pub fn run_functions(
         &mut self,
+        name: LuaFunction,
         ecs: &mut Ecs,
         world: &mut World,
+        ui: &mut UiConstructor,
         dt: f32,
     ) -> mlua::Result<()> {
-        let Some(func_group) = self.scripts.get(functions::UPDATE) else {
+        let Some(fn_group) = self.scripts.get(&name) else {
             return Ok(());
         };
 
@@ -339,11 +420,15 @@ impl ScriptEngine {
         }
 
         for (block_type, entities) in block_groups {
-            if let Some(func) = func_group.get(&block_type) {
+            if let Some(func) = fn_group
+                .get(&block_type)
+                .and_then(|k| self.lua.registry_value::<mlua::Function>(k).ok())
+            {
                 self.lua.scope(|scope| {
                     let world_ud = scope.create_any_userdata_ref(world)?;
                     let ecs_ud = scope.create_any_userdata_ref(ecs)?;
-                    func.call::<()>((world_ud, ecs_ud, entities, dt))
+                    let ui_ud = scope.create_any_userdata_ref(ui)?;
+                    func.call::<()>((world_ud, ecs_ud, ui_ud, entities, dt))
                 })?;
             }
         }

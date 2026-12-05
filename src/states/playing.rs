@@ -1,22 +1,22 @@
 use ggez::{
     Context, GameResult,
     event::MouseButton,
-    glam::UVec2,
     graphics::{Color, DrawParam, Drawable, InstanceArray},
     input::keyboard::KeyCode,
 };
 
 use crate::{
-    defs::{BlockDef, registry},
+    defs::registry,
     ecs::{
-        BlockType, LightBeam, LightProperties, NetNode, Position, PowerConsumer, PowerProducer,
-        PowerStorage, Table, UV,
+        BlockType, LightProperties, NetNode, Position, PowerConsumer, PowerProducer, PowerStorage,
+        Table, UV,
     },
     game::SharedData,
     json::get_wavelength,
     network::LightColor,
     player::Player,
     res::TEXTURE_SIZE,
+    scripts::LuaFunction,
     world::World,
 };
 
@@ -137,9 +137,10 @@ impl PlayingState {
         }
 
         if let Err(e) = data.script_engine.run_lua_function(
+            LuaFunction::Init,
             &mut data.ecs,
-            crate::scripts::functions::INIT,
             &mut self.world,
+            &mut data.ui,
             index,
             dt,
         ) {
@@ -154,7 +155,7 @@ impl PlayingState {
         data: &mut SharedData,
         x: u16,
         y: u16,
-        bd: &BlockDef,
+        bd: &crate::defs::BlockDef,
         light_color: LightColor,
         component: Option<T>,
     ) -> GameResult<bool> {
@@ -206,9 +207,10 @@ impl PlayingState {
 
         if self.world.map.block_entities[index].is_some() {
             if let Err(e) = data.script_engine.run_lua_function(
+                LuaFunction::MouseButtonDown,
                 &mut data.ecs,
-                crate::scripts::functions::MOUSE_BUTTON_DOWN,
                 &mut self.world,
+                &mut data.ui,
                 index,
                 dt,
             ) {
@@ -269,11 +271,7 @@ impl PlayingState {
                 }
 
                 crate::network::mask::NODE => {
-                    /*
-                     * Technically, it's not a storage.
-                     * I just can't use `Option<impl crate::ecs::EnergyComponent + hecs::Component>` in `add_energy_block`.
-                     * So, this is a workaround. Just ignore it.
-                     */
+                    // Technically, it's not a storage. This is a workaround. Just ignore it.
                     if !self.add_energy_block::<PowerStorage>(
                         data,
                         x,
@@ -293,15 +291,11 @@ impl PlayingState {
         }
 
         if bd.script.is_some() {
-            /*
-             * NOTE: If a block has a script, then it's definitely an entity
-             * that is contained in `world.map.block_entities`.
-             * ===
-             * TODO: Make scriptable static tiles someday.
-             */
+            // If a block has a script, then it's definitely an entity that is contained in `world.map.block_entities`.
             self.add_scripted_block(data, cur_block, x, y, bd.size, dt)?;
         } else if !has_network {
-            self.world.map.static_tiles[index] = (cur_block, UVec2::new(x as u32, y as u32));
+            self.world.map.static_tiles[index] =
+                (cur_block, ggez::glam::UVec2::new(x as u32, y as u32));
             self.static_layer =
                 PlayingState::make_static_layer(ctx, &data.atlas.image, &self.world)?;
         }
@@ -314,9 +308,11 @@ impl crate::states::State for PlayingState {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
         self.player.camera.update();
 
-        if let Err(e) = data.script_engine.run_update_function(
+        if let Err(e) = data.script_engine.run_functions(
+            LuaFunction::Update,
             &mut data.ecs,
             &mut self.world,
+            &mut data.ui,
             ctx.time.delta().as_secs_f32(),
         ) {
             eprintln!("{e}");
@@ -325,20 +321,24 @@ impl crate::states::State for PlayingState {
         Ok(())
     }
 
-    fn draw(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
+    fn draw(
+        &mut self,
+        data: &mut SharedData,
+        ctx: &mut Context,
+        canvas: &mut ggez::graphics::Canvas,
+    ) -> GameResult {
         let aspect = ggez::glam::Vec2::splat(self.world.aspect);
 
-        let mut canvas = ggez::graphics::Canvas::from_frame(ctx, Color::WHITE);
         canvas.set_sampler(ggez::graphics::Sampler::nearest_clamp());
 
         let draw_param = DrawParam::default()
             .dest(-self.player.camera.pos)
             .scale(aspect);
 
-        self.static_layer.draw(&mut canvas, draw_param);
-        self.dynamic_layer.draw(&mut canvas, draw_param);
+        self.static_layer.draw(canvas, draw_param);
+        self.dynamic_layer.draw(canvas, draw_param);
 
-        for (_, beam) in data.ecs.query_mut::<&LightBeam>() {
+        for (_, beam) in data.ecs.query_mut::<&crate::ecs::LightBeam>() {
             let l = ggez::graphics::Mesh::new_line(ctx, &beam.0, 8.0, Color::WHITE)?;
             canvas.draw(&l, draw_param);
         }
@@ -352,10 +352,7 @@ impl crate::states::State for PlayingState {
             );
         }
 
-        // should be last because of scissors
-        self.player.draw(&mut canvas, &data.atlas)?;
-        canvas.finish(ctx)?;
-
+        self.player.draw(canvas, &data.atlas)?;
         Ok(())
     }
 
@@ -482,9 +479,10 @@ impl crate::states::State for PlayingState {
             let index = self.world.map.index(x, y);
 
             if let Err(e) = data.script_engine.run_lua_function(
+                LuaFunction::MouseButtonUp,
                 &mut data.ecs,
-                crate::scripts::functions::MOUSE_BUTTON_UP,
                 &mut self.world,
+                &mut data.ui,
                 index,
                 ctx.time.delta().as_secs_f32(),
             ) {

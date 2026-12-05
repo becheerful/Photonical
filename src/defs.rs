@@ -30,8 +30,8 @@ pub struct BlockDef {
     pub fields: serde_json::Map<String, serde_json::Value>,
     #[serde(default = "get_default_map")]
     pub net: serde_json::Map<String, serde_json::Value>,
-    /// position in the dynamically stitched texture atlas \
-    /// it's safe to use `.unwrap()` after the atlas is initialized
+    /// Position in the dynamically stitched texture atlas. \
+    /// It's safe to use `.unwrap()` after the atlas is initialized.
     #[serde(skip)]
     pub uv: Option<ggez::graphics::Rect>,
 }
@@ -41,18 +41,19 @@ pub struct ItemDef {
     pub id: String,
     pub name: String,
     pub texture: String,
-    /// position in the dynamically stitched texture atlas \
-    /// it's safe to use `.unwrap()` after the atlas is initialized
+    /// Position in the dynamically stitched texture atlas. \
+    /// It's safe to use `.unwrap()` after the atlas is initialized.
     #[serde(skip)]
     pub uv: Option<ggez::graphics::Rect>,
 }
 
 #[derive(Debug)]
 pub struct Registry {
-    /// Matches the block ID with its position in `Vec<BlockDef>`
+    /// Matches the block ID with its position in `Vec<BlockDef>`.
     blocks_idx: HashMap<String, u32>,
     blocks: Vec<BlockDef>,
     items: HashMap<String, ItemDef>,
+    mods: HashMap<String, crate::mods::Mod>,
 }
 
 impl Registry {
@@ -61,10 +62,13 @@ impl Registry {
             blocks_idx: HashMap::new(),
             blocks: Vec::new(),
             items: HashMap::new(),
+            mods: HashMap::new(),
         };
 
+        r.mods
+            .insert("photonical".to_owned(), crate::mods::PHOTONICAL);
         r.load_data(".");
-        r.load_mods_data()?;
+        // r.load_mods_data()?;
 
         Ok(r)
     }
@@ -85,6 +89,7 @@ impl Registry {
         }
     }
 
+    /*
     fn load_mods_data(&mut self) -> GameResult {
         let mods_dir = std::path::Path::new("./mods/");
         if !mods_dir.exists() {
@@ -104,6 +109,7 @@ impl Registry {
 
         Ok(())
     }
+    */
 
     pub fn register_block(&mut self, mut def: BlockDef, rel_path: &str) {
         let original = def.texture.clone();
@@ -212,9 +218,22 @@ pub fn gen_uv_cache(registry: &mut Registry, atlas: &crate::res::Atlas) -> GameR
 }
 
 pub fn link_scripts(registry: &Registry, script_engine: &mut crate::scripts::ScriptEngine) {
+    for path in registry
+        .mods
+        .values()
+        .filter_map(|m| m.main_script.clone())
+        .collect::<Vec<_>>()
+    {
+        if let Ok(code) = std::fs::read_to_string(path) {
+            if let Err(e) = script_engine.load_init_script(&code) {
+                eprintln!("{e}");
+            }
+        }
+    }
+
     for (i, def) in registry.blocks.iter().enumerate() {
         if let Some(script_path) = &def.script {
-            if let Ok(code) = std::fs::read_to_string(script_path.clone()) {
+            if let Ok(code) = std::fs::read_to_string(script_path) {
                 if let Err(e) = script_engine.load_scripts(i as u32, &code) {
                     eprintln!("{e}");
                 }

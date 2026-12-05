@@ -31,7 +31,7 @@ impl World {
 
             if let Ok((id, pos)) = ecs.query_one_mut::<(&BlockType, &Position)>(entity) {
                 block_type = id.0;
-                x = pos.0; // i don't know what's going on here, so i won't touch anything
+                x = pos.0; // needed to correctly remove the multi-tile block
                 y = pos.1;
             }
 

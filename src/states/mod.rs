@@ -1,4 +1,4 @@
-use ggez::{Context, GameResult, event::MouseButton, input::keyboard::KeyInput};
+use ggez::{Context, GameResult, event::MouseButton, graphics::Canvas, input::keyboard::KeyInput};
 
 use crate::game::SharedData;
 
@@ -8,7 +8,8 @@ pub mod playing;
 pub trait State {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult;
 
-    fn draw(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult;
+    fn draw(&mut self, data: &mut SharedData, ctx: &mut Context, canvas: &mut Canvas)
+    -> GameResult;
 
     fn window_resize(
         &mut self,

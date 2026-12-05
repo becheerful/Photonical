@@ -5,12 +5,13 @@ use ggez::{
     input::keyboard::KeyInput,
 };
 
-use crate::{Settings, ecs::Ecs, res::Atlas, scripts::ScriptEngine};
+use crate::{Settings, ecs::Ecs, res::Atlas, scripts::ScriptEngine, ui::UiConstructor};
 
 pub struct SharedData {
     pub atlas: Atlas,
     pub script_engine: ScriptEngine,
     pub ecs: Ecs,
+    pub ui: UiConstructor,
     pub settings: Settings,
 }
 
@@ -30,8 +31,16 @@ impl GameHandler {
             atlas,
             script_engine,
             ecs: Ecs::new(),
+            ui: UiConstructor::new(),
             settings,
         };
+
+        if let Err(e) = data
+            .script_engine
+            .run_init_functions(&mut data.ecs, &mut data.ui)
+        {
+            eprintln!("{e}");
+        }
 
         Ok(GameHandler {
             state: Box::new(crate::states::playing::PlayingState::new(ctx, &mut data)?),
@@ -109,7 +118,15 @@ impl EventHandler for GameHandler {
     }
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
-        self.state.draw(&mut self.data, ctx)?;
+        let mut canvas = ggez::graphics::Canvas::from_frame(ctx, ggez::graphics::Color::WHITE);
+
+        self.state.draw(&mut self.data, ctx, &mut canvas)?;
+
+        for ui_component in &self.data.ui.targets {
+            ui_component.draw(&mut canvas, ggez::graphics::DrawParam::default());
+        }
+
+        canvas.finish(ctx)?;
         Ok(())
     }
 

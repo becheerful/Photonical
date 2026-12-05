@@ -4,6 +4,7 @@ mod defs;
 mod ecs;
 mod game;
 mod json;
+mod mods;
 mod network;
 mod player;
 mod res;

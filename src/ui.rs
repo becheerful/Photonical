@@ -1,10 +1,48 @@
-use ggez::{glam::Vec2, graphics::Rect};
+use ggez::{
+    glam::Vec2,
+    graphics::{Canvas, DrawParam, Drawable, Rect},
+};
 
 use crate::{
     Settings,
     defs::registry,
     res::{Atlas, TEXTURE_SIZE},
 };
+
+pub trait UiComponent {
+    fn draw(&self, canvas: &mut Canvas, param: DrawParam);
+}
+
+impl<T: Drawable> UiComponent for T {
+    fn draw(&self, canvas: &mut Canvas, param: DrawParam) {
+        self.draw(canvas, param);
+    }
+}
+
+pub struct UiConstructor {
+    pub targets: Vec<Box<dyn UiComponent>>,
+}
+
+impl UiConstructor {
+    pub fn new() -> Self {
+        Self {
+            targets: Vec::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.targets.clear();
+    }
+
+    pub fn text(&mut self, text: impl Into<String>) {
+        self.targets.push(Box::new(
+            ggez::graphics::Text::new(text)
+                .set_font("ScienceGothic")
+                .set_scale(36.0)
+                .to_owned(),
+        ));
+    }
+}
 
 pub trait UI {
     fn get_texture_path() -> &'static str;
@@ -106,7 +144,6 @@ impl BlockListUI {
         );
 
         canvas.set_scissor_rect(self.hitbox)?;
-
         for (i, def) in self.blocks.iter().enumerate() {
             canvas.draw(
                 &atlas.image,
@@ -121,6 +158,7 @@ impl BlockListUI {
                     .scale(self.sizes[i]),
             );
         }
+        canvas.set_default_scissor_rect();
 
         Ok(())
     }
