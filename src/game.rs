@@ -83,6 +83,19 @@ impl EventHandler for GameHandler {
         Ok(())
     }
 
+    fn mouse_motion_event(
+        &mut self,
+        ctx: &mut Context,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> GameResult {
+        self.state
+            .mouse_motion_event(&mut self.data, ctx, x, y, dx, dy)?;
+        Ok(())
+    }
+
     fn mouse_button_down_event(
         &mut self,
         ctx: &mut Context,
@@ -119,6 +132,7 @@ impl EventHandler for GameHandler {
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
         let mut canvas = ggez::graphics::Canvas::from_frame(ctx, ggez::graphics::Color::WHITE);
+        canvas.set_sampler(ggez::graphics::Sampler::nearest_clamp());
 
         self.state.draw(&mut self.data, ctx, &mut canvas)?;
 

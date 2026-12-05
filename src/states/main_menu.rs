@@ -2,8 +2,10 @@ use ggez::{Context, GameResult};
 
 use crate::game::SharedData;
 
+#[allow(unused)]
 struct MainMenuState;
-impl crate::states::State for MainMenuState {
+
+impl super::State for MainMenuState {
     fn update(&mut self, _data: &mut SharedData, _ctx: &mut Context) -> GameResult {
         Ok(())
     }
@@ -42,6 +44,18 @@ impl crate::states::State for MainMenuState {
         _data: &mut SharedData,
         _ctx: &mut Context,
         _input: ggez::input::keyboard::KeyInput,
+    ) -> GameResult {
+        Ok(())
+    }
+
+    fn mouse_motion_event(
+        &mut self,
+        _data: &mut SharedData,
+        _ctx: &mut Context,
+        _x: f32,
+        _y: f32,
+        _dx: f32,
+        _dy: f32,
     ) -> GameResult {
         Ok(())
     }

@@ -1,10 +1,14 @@
 use ggez::{glam::Vec2, input::keyboard::KeyCode};
 
-use crate::{Settings, ui::PlayerUI, world::GridMap};
+use crate::{Settings, world::GridMap};
+
+const MIN_ZOOM: f32 = 1.0;
+const MAX_ZOOM: f32 = 2.0;
 
 #[derive(Debug, Clone)]
 pub struct Camera {
     pub pos: Vec2,
+    pub zoom: f32,
     pub movement_speed: f32,
     pub screen_bounds: Vec2,
     pub directions: [bool; 4],
@@ -19,6 +23,7 @@ impl Camera {
     pub fn new(map: &GridMap, settings: &Settings) -> Self {
         Camera {
             pos: Vec2::ZERO,
+            zoom: MIN_ZOOM,
             movement_speed: 5.0,
             screen_bounds: Vec2::new(
                 map.absolute_width - settings.screen_width,
@@ -51,9 +56,14 @@ impl Camera {
             .clamp(Vec2::ZERO, self.screen_bounds);
     }
 
+    pub fn change_zoom(&mut self, factor: f32, settings: &Settings) {
+        self.zoom = (self.zoom + factor * settings.aspect_mouse_wheel_sensitivity)
+            .clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
     pub fn resize_event(&mut self, map: &GridMap, new_width: f32, new_height: f32) {
-        self.screen_bounds.x = map.absolute_width - new_width;
-        self.screen_bounds.y = map.absolute_height - new_height;
+        self.screen_bounds.x = map.absolute_width * self.zoom - new_width;
+        self.screen_bounds.y = map.absolute_height * self.zoom - new_height;
     }
 
     pub fn key_down_event(&mut self, keycode: KeyCode) {
@@ -79,7 +89,7 @@ impl Camera {
 
 pub struct Player {
     pub camera: Camera,
-    pub ui: PlayerUI,
+    pub ui: crate::ui::PlayerUI,
 }
 
 impl Player {
@@ -90,17 +100,17 @@ impl Player {
     ) -> Self {
         Self {
             camera: Camera::new(&world.map, settings),
-            ui: PlayerUI::new(atlas, world.aspect, settings),
+            ui: crate::ui::PlayerUI::new(atlas, settings),
         }
     }
 
     pub fn draw(
-        &self,
+        &mut self,
+        ctx: &ggez::Context,
         canvas: &mut ggez::graphics::Canvas,
         atlas: &crate::res::Atlas,
     ) -> ggez::GameResult {
-        self.ui.draw(canvas, atlas)?;
-        Ok(())
+        self.ui.draw(ctx, canvas, atlas)
     }
 
     pub fn resize_event(&mut self, map: &GridMap, new_width: f32, new_height: f32) {

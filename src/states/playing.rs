@@ -4,16 +4,17 @@ use ggez::{
     graphics::{Color, DrawParam, Drawable, InstanceArray},
     input::keyboard::KeyCode,
 };
+use hecs::Entity;
 
 use crate::{
     defs::registry,
     ecs::{
-        BlockType, LightProperties, NetNode, Position, PowerConsumer, PowerProducer, PowerStorage,
-        Table, UV,
+        BlockType, Ecs, LightProperties, NetNode, Position, PowerConsumer, PowerProducer,
+        PowerStorage, Table, UV,
     },
     game::SharedData,
     json::get_wavelength,
-    network::LightColor,
+    network::{LightColor, get_color_from},
     player::Player,
     res::TEXTURE_SIZE,
     scripts::LuaFunction,
@@ -26,17 +27,19 @@ pub struct PlayingState {
     dynamic_layer: InstanceArray,
     player: Player,
     world: World,
+    left_button_pressed: bool,
 }
 
 impl PlayingState {
     pub fn new(ctx: &Context, data: &mut SharedData) -> GameResult<Self> {
-        let world = World::new(128, 128)?;
+        let world = World::new(&mut data.ecs, 128, 128)?;
         Ok(Self {
             cur_block: None,
             dynamic_layer: InstanceArray::new(ctx, data.atlas.image.clone()),
-            static_layer: PlayingState::make_static_layer(ctx, &data.atlas.image, &world)?,
+            static_layer: PlayingState::make_static_layer(ctx, &mut data.ecs, &data.atlas.image)?,
             player: Player::new(&world, &data.atlas, &data.settings),
             world,
+            left_button_pressed: false,
         })
     }
 
@@ -44,24 +47,40 @@ impl PlayingState {
     /// An expensive operation that causes a noticeable drop in FPS.
     fn make_static_layer(
         ctx: &Context,
+        ecs: &mut Ecs,
         image: &ggez::graphics::Image,
-        world: &World,
     ) -> GameResult<InstanceArray> {
         let mut static_layer = InstanceArray::new(ctx, image.clone());
-        for (id, pos) in world.map.static_tiles.iter() {
+        for (_, (id, pos)) in ecs.query_mut::<(&BlockType, &Position)>() {
             static_layer.push(
-                DrawParam::default()
-                    .src(registry().get_block_directly(*id)?.uv.unwrap())
-                    .dest(pos.as_vec2() * TEXTURE_SIZE),
+                DrawParam::new()
+                    .src(registry().get_block_directly(id.0)?.uv.unwrap())
+                    .dest(pos.to_vec2() * TEXTURE_SIZE),
             );
         }
 
         Ok(static_layer)
     }
 
+    fn update_static_layer(
+        &mut self,
+        index: u32,
+        raw_id: u32,
+        pos: ggez::glam::UVec2,
+    ) -> GameResult {
+        self.static_layer.update(
+            index,
+            DrawParam::new()
+                .src(registry().get_block_directly(raw_id)?.uv.unwrap())
+                .dest(pos.as_vec2() * TEXTURE_SIZE),
+        );
+
+        Ok(())
+    }
+
     fn add_to_dynamic_layer(&mut self, uv: &UV, pos: &Position) {
         self.dynamic_layer.push(
-            DrawParam::default()
+            DrawParam::new()
                 .src(uv.0)
                 .dest(pos.to_vec2() * TEXTURE_SIZE),
         );
@@ -72,7 +91,7 @@ impl PlayingState {
         // TODO: somehow rewrite it so we don't have to create the layer anew every time.
         for (_, (uv, pos)) in data.ecs.query_mut::<(&UV, &Position)>() {
             self.dynamic_layer.push(
-                DrawParam::default()
+                DrawParam::new()
                     .src(uv.0)
                     .dest(pos.to_vec2() * TEXTURE_SIZE),
             );
@@ -81,27 +100,47 @@ impl PlayingState {
 
     fn point_to_block_pos(&self, px: f32, py: f32) -> (u16, u16) {
         (
-            ((px + self.player.camera.pos.x) / TEXTURE_SIZE / self.world.aspect) as u16,
-            ((py + self.player.camera.pos.y) / TEXTURE_SIZE / self.world.aspect) as u16,
+            ((px + self.player.camera.pos.x) / TEXTURE_SIZE / self.player.camera.zoom) as u16,
+            ((py + self.player.camera.pos.y) / TEXTURE_SIZE / self.player.camera.zoom) as u16,
         )
     }
 
     fn place_block(
         &mut self,
-        ecs: &mut crate::ecs::Ecs,
+        ctx: &Context,
+        ecs: &mut Ecs,
         uv: &UV,
         pos: &Position,
         size: u16,
-        e: hecs::Entity,
-    ) {
+        e: Entity,
+    ) -> GameResult {
         self.world.place_block(pos.0, pos.1, size, e);
-        crate::network::rebuild_networks(&mut self.world, ecs);
+        crate::network::rebuild_networks(ctx, &mut self.world, ecs)?;
         self.add_to_dynamic_layer(uv, pos);
+        Ok(())
     }
 
-    fn remove_block(&mut self, data: &mut SharedData, x: u16, y: u16) -> GameResult {
+    fn place_tile(
+        &mut self,
+        index: usize,
+        raw_id: u32,
+        ecs: &mut Ecs,
+    ) -> GameResult<Option<Entity>> {
+        if let Some(entity) = self.world.map.replace_tile(index, ecs, raw_id) {
+            let Ok(pos) = ecs.get::<&Position>(entity) else {
+                return Ok(None);
+            };
+
+            self.update_static_layer(index as u32, raw_id, pos.to_uvec2())?;
+            return Ok(Some(entity));
+        }
+
+        Ok(None)
+    }
+
+    fn remove_block(&mut self, data: &mut SharedData, ctx: &Context, x: u16, y: u16) -> GameResult {
         self.world.remove_entity(&mut data.ecs, x, y)?;
-        crate::network::rebuild_networks(&mut self.world, &mut data.ecs);
+        crate::network::rebuild_networks(ctx, &mut self.world, &mut data.ecs)?;
         self.remove_from_dynamic_layer(data);
         Ok(())
     }
@@ -109,39 +148,59 @@ impl PlayingState {
     fn add_scripted_block(
         &mut self,
         data: &mut SharedData,
+        ctx: &Context,
         raw_id: u32,
         x: u16,
         y: u16,
         size: u16,
+        is_static_tile: bool,
         dt: f32,
     ) -> GameResult {
         let index = self.world.map.index(x, y);
+        let entity;
 
-        match self.world.map.block_entities[index] {
+        match self.world.block_entities[index] {
             Some(e) => {
                 if let Err(err) = data.ecs.insert_one(e, Table(None)) {
                     eprintln!("{err}");
                 }
+
+                entity = Some(e);
             }
 
             None => {
-                let uv = data
-                    .atlas
-                    .make_texture_rect(&registry().get_block_directly(raw_id)?.texture)?;
-                let pos = Position(x, y);
-                let e = data
-                    .ecs
-                    .spawn((uv.clone(), BlockType(raw_id), pos.clone(), Table(None)));
-                self.place_block(&mut data.ecs, &uv, &pos, size, e);
+                if is_static_tile {
+                    entity = self.place_tile(index, raw_id, &mut data.ecs)?;
+                    if let Some(e) = entity {
+                        if let Err(err) = data.ecs.insert_one(e, Table(None)) {
+                            eprintln!("{err}");
+                        }
+                    }
+                } else {
+                    let uv = data
+                        .atlas
+                        .make_texture_rect(&registry().get_block_directly(raw_id)?.texture)?;
+                    let pos = Position(x, y);
+                    let e =
+                        data.ecs
+                            .spawn((uv.clone(), BlockType(raw_id), pos.clone(), Table(None)));
+                    self.place_block(ctx, &mut data.ecs, &uv, &pos, size, e)?;
+
+                    entity = Some(e);
+                }
             }
         }
+
+        let Some(entity) = entity else {
+            return Ok(());
+        };
 
         if let Err(e) = data.script_engine.run_lua_function(
             LuaFunction::Init,
             &mut data.ecs,
             &mut self.world,
             &mut data.ui,
-            index,
+            entity,
             dt,
         ) {
             eprintln!("{e}");
@@ -153,6 +212,7 @@ impl PlayingState {
     fn add_energy_block<T: crate::ecs::EnergyComponent + hecs::Component>(
         &mut self,
         data: &mut SharedData,
+        ctx: &Context,
         x: u16,
         y: u16,
         bd: &crate::defs::BlockDef,
@@ -191,38 +251,35 @@ impl PlayingState {
             )),
         };
 
-        self.place_block(&mut data.ecs, &uv, &pos, bd.size, e);
+        self.place_block(ctx, &mut data.ecs, &uv, &pos, bd.size, e)?;
         Ok(true)
     }
 
     fn handle_click_on_block(
         &mut self,
-        ctx: &Context,
         data: &mut SharedData,
+        ctx: &Context,
         x: u16,
         y: u16,
         dt: f32,
     ) -> GameResult {
-        let index = self.world.map.index(x, y);
-
-        if self.world.map.block_entities[index].is_some() {
+        let Some(cur_block) = self.cur_block else {
+            let entity = self.world.get_any(x, y);
             if let Err(e) = data.script_engine.run_lua_function(
                 LuaFunction::MouseButtonDown,
                 &mut data.ecs,
                 &mut self.world,
                 &mut data.ui,
-                index,
+                entity,
                 dt,
             ) {
                 eprintln!("{e}");
             }
 
             return Ok(());
-        }
-
-        let Some(cur_block) = self.cur_block else {
-            return Ok(());
         };
+
+        let index = self.world.map.index(x, y);
 
         let bd = registry().get_block_directly(cur_block)?;
         let has_network = !bd.net.is_empty();
@@ -233,10 +290,11 @@ impl PlayingState {
                     let power = crate::json::get_energy_interaction_value::<PowerProducer>(bd)?;
                     if !self.add_energy_block::<PowerProducer>(
                         data,
+                        ctx,
                         x,
                         y,
                         bd,
-                        LightColor::from(get_wavelength(bd)?),
+                        get_color_from(get_wavelength(bd)?),
                         Some(PowerProducer(power)),
                     )? {
                         return Ok(());
@@ -247,10 +305,11 @@ impl PlayingState {
                     let demand = crate::json::get_energy_interaction_value::<PowerConsumer>(bd)?;
                     if !self.add_energy_block::<PowerConsumer>(
                         data,
+                        ctx,
                         x,
                         y,
                         bd,
-                        LightColor::from(get_wavelength(bd)?),
+                        get_color_from(get_wavelength(bd)?),
                         Some(PowerConsumer(demand)),
                     )? {
                         return Ok(());
@@ -260,6 +319,7 @@ impl PlayingState {
                 crate::network::mask::STORAGE => {
                     if !self.add_energy_block::<PowerStorage>(
                         data,
+                        ctx,
                         x,
                         y,
                         bd,
@@ -274,6 +334,7 @@ impl PlayingState {
                     // Technically, it's not a storage. This is a workaround. Just ignore it.
                     if !self.add_energy_block::<PowerStorage>(
                         data,
+                        ctx,
                         x,
                         y,
                         bd,
@@ -291,20 +352,16 @@ impl PlayingState {
         }
 
         if bd.script.is_some() {
-            // If a block has a script, then it's definitely an entity that is contained in `world.map.block_entities`.
-            self.add_scripted_block(data, cur_block, x, y, bd.size, dt)?;
+            self.add_scripted_block(data, ctx, cur_block, x, y, bd.size, bd.editor_only, dt)?;
         } else if !has_network {
-            self.world.map.static_tiles[index] =
-                (cur_block, ggez::glam::UVec2::new(x as u32, y as u32));
-            self.static_layer =
-                PlayingState::make_static_layer(ctx, &data.atlas.image, &self.world)?;
+            self.place_tile(index, cur_block, &mut data.ecs)?;
         }
 
         Ok(())
     }
 }
 
-impl crate::states::State for PlayingState {
+impl super::State for PlayingState {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
         self.player.camera.update();
 
@@ -327,20 +384,15 @@ impl crate::states::State for PlayingState {
         ctx: &mut Context,
         canvas: &mut ggez::graphics::Canvas,
     ) -> GameResult {
-        let aspect = ggez::glam::Vec2::splat(self.world.aspect);
-
-        canvas.set_sampler(ggez::graphics::Sampler::nearest_clamp());
-
         let draw_param = DrawParam::default()
             .dest(-self.player.camera.pos)
-            .scale(aspect);
+            .scale(ggez::glam::Vec2::splat(self.player.camera.zoom));
 
         self.static_layer.draw(canvas, draw_param);
         self.dynamic_layer.draw(canvas, draw_param);
 
-        for (_, beam) in data.ecs.query_mut::<&crate::ecs::LightBeam>() {
-            let l = ggez::graphics::Mesh::new_line(ctx, &beam.0, 8.0, Color::WHITE)?;
-            canvas.draw(&l, draw_param);
+        for beam in &self.world.connections {
+            canvas.draw(beam, draw_param);
         }
 
         if data.settings.show_fps {
@@ -348,11 +400,11 @@ impl crate::states::State for PlayingState {
                 ggez::graphics::Text::new(format!("FPS: {:.0}", ctx.time.fps()))
                     .set_font("ScienceGothic")
                     .set_scale(36.0),
-                DrawParam::default().color(Color::BLACK),
+                DrawParam::new().color(Color::BLACK),
             );
         }
 
-        self.player.draw(canvas, &data.atlas)?;
+        self.player.draw(ctx, canvas, &data.atlas)?;
         Ok(())
     }
 
@@ -365,10 +417,8 @@ impl crate::states::State for PlayingState {
     ) -> GameResult {
         data.settings.screen_width = new_width;
         data.settings.screen_height = new_height;
-
         self.player
             .resize_event(&self.world.map, new_width, new_height);
-
         Ok(())
     }
 
@@ -407,9 +457,29 @@ impl crate::states::State for PlayingState {
         _ctx: &mut Context,
         input: ggez::input::keyboard::KeyInput,
     ) -> GameResult {
-        match input.keycode {
-            Some(key) => self.player.camera.key_up_event(key),
-            None => {}
+        if let Some(key) = input.keycode {
+            self.player.camera.key_up_event(key);
+        }
+
+        Ok(())
+    }
+
+    fn mouse_motion_event(
+        &mut self,
+        data: &mut SharedData,
+        _ctx: &mut Context,
+        x: f32,
+        y: f32,
+        _dx: f32,
+        dy: f32,
+    ) -> GameResult {
+        if self.left_button_pressed {
+            self.player.ui.block_list.mouse_motion_event(
+                data.settings.ui_mouse_wheel_sensitivity,
+                x,
+                y,
+                dy,
+            );
         }
 
         Ok(())
@@ -425,6 +495,8 @@ impl crate::states::State for PlayingState {
     ) -> GameResult {
         match button {
             MouseButton::Left => {
+                self.left_button_pressed = true;
+
                 let index = self
                     .player
                     .ui
@@ -437,12 +509,12 @@ impl crate::states::State for PlayingState {
                 }
 
                 let (x, y) = self.point_to_block_pos(mx, my);
-                self.handle_click_on_block(ctx, data, x, y, ctx.time.delta().as_secs_f32())?;
+                self.handle_click_on_block(data, ctx, x, y, ctx.time.delta().as_secs_f32())?;
             }
 
             MouseButton::Middle => {
                 let (x, y) = self.point_to_block_pos(mx, my);
-                let Some(entity) = self.world.map.get(x, y) else {
+                let Some(entity) = self.world.get(x, y) else {
                     return Ok(());
                 };
 
@@ -456,7 +528,7 @@ impl crate::states::State for PlayingState {
                     self.cur_block = None;
                 } else {
                     let (x, y) = self.point_to_block_pos(mx, my);
-                    self.remove_block(data, x, y)?;
+                    self.remove_block(data, ctx, x, y)?;
                 }
             }
 
@@ -476,18 +548,20 @@ impl crate::states::State for PlayingState {
     ) -> GameResult {
         if button == MouseButton::Left {
             let (x, y) = self.point_to_block_pos(mx, my);
-            let index = self.world.map.index(x, y);
+            let entity = self.world.get_any(x, y);
 
             if let Err(e) = data.script_engine.run_lua_function(
                 LuaFunction::MouseButtonUp,
                 &mut data.ecs,
                 &mut self.world,
                 &mut data.ui,
-                index,
+                entity,
                 ctx.time.delta().as_secs_f32(),
             ) {
                 eprintln!("{e}")
             }
+
+            self.left_button_pressed = false;
         }
 
         Ok(())
@@ -500,16 +574,12 @@ impl crate::states::State for PlayingState {
         _x: f32,
         y: f32,
     ) -> GameResult {
-        if !self
-            .player
-            .ui
-            .block_list
-            .scroll_event(&data.settings, ctx.mouse.position(), y)
-        {
-            self.world.aspect = (self.world.aspect
-                + (y * data.settings.aspect_mouse_wheel_sensitivity))
-                .clamp(1.0, 2.0);
-
+        if !self.player.ui.block_list.scroll(
+            data.settings.ui_mouse_wheel_sensitivity,
+            ctx.mouse.position(),
+            y,
+        ) {
+            self.player.camera.change_zoom(y, &data.settings);
             self.player.camera.resize_event(
                 &self.world.map,
                 data.settings.screen_width,
