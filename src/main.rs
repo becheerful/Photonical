@@ -26,8 +26,7 @@ pub struct Settings {
 }
 
 fn load_settings() -> GameResult<Settings> {
-    let content = std::fs::read_to_string("./settings.toml")
-        .map_err(|e| ggez::GameError::FilesystemError(e.to_string()))?;
+    let content = std::fs::read_to_string("./settings.toml")?;
     toml::from_str(&content).map_err(|e| ggez::GameError::CustomError(e.to_string()))
 }
 

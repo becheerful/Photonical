@@ -8,9 +8,11 @@ function __dispatch(event, maybe_listener_type, maybe_id, ...)
     if not e then return end
 
     if maybe_listener_type and maybe_id then
-        local listener = __instances[maybe_listener_type]
-        if listener and listener[maybe_id] then
-            e[maybe_listener_type](listener[maybe_id], ...)
+        if e[maybe_listener_type] then
+            local listener = __instances[maybe_listener_type]
+            if listener and listener[maybe_id] then
+                e[maybe_listener_type](listener[maybe_id], ...)
+            end
         end
         return
     end

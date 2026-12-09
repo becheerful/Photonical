@@ -92,7 +92,7 @@ impl BlockListUI {
     ) -> ggez::GameResult {
         let xy = self.hitbox.point();
 
-        // draw background
+        // Draw background
         canvas.draw(
             &atlas.image,
             DrawParam::new()
@@ -103,7 +103,7 @@ impl BlockListUI {
 
         canvas.set_scissor_rect(self.hitbox)?;
 
-        // draw scrollbar
+        // Draw scrollbar
         canvas.draw(
             &ggez::graphics::Mesh::new_rectangle(
                 ctx,
@@ -114,7 +114,7 @@ impl BlockListUI {
             DrawParam::new().dest(Vec2::new(0.0, -self.scroll_offset)),
         );
 
-        // draw blocks
+        // Draw blocks
         for (i, def) in self.blocks.iter().enumerate() {
             canvas.draw(
                 &atlas.image,
@@ -130,6 +130,7 @@ impl BlockListUI {
             );
         }
 
+        canvas.set_default_scissor_rect();
         Ok(())
     }
 

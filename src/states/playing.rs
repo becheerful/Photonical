@@ -226,6 +226,18 @@ impl PlayingState {
             eprintln!("{e}");
         }
 
+        if let Err(e) = data.script_engine.emit(
+            events::SPAWN,
+            Some(raw_id),
+            Some(entity.id()),
+            &self.world,
+            &data.ecs,
+            &mut data.ui,
+            (ctx.time.delta().as_secs_f32(),),
+        ) {
+            eprintln!("{e}");
+        }
+
         Ok(())
     }
 

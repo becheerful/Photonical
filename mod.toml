@@ -1,0 +1,3 @@
+name = "Photonical"
+version = "0.3.0"
+main_script = "./scripts/main.lua"

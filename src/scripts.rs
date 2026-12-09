@@ -24,8 +24,10 @@ mod param {
     pub const POSITION: &str = "pos";
 }
 
+pub const ON_INIT: &str = "on_init";
 pub mod events {
     pub const INIT: &str = "init";
+    pub const SPAWN: &str = "spawn";
     pub const DESTROY: &str = "destroy";
     pub const UPDATE: &str = "update";
     pub const MOUSE_BUTTON_DOWN: &str = "mouse_button_down";
@@ -34,8 +36,8 @@ pub mod events {
 
 pub struct ScriptEngine {
     lua: mlua::Lua,
-    spawns: HashMap<u32, RegistryKey>,
-    init_scripts: Vec<RegistryKey>,
+    initializers: HashMap<u32, RegistryKey>,
+    module_initializers: Vec<RegistryKey>,
     event_dispatcher: RegistryKey,
 }
 
@@ -45,8 +47,8 @@ impl ScriptEngine {
         let event_dispatcher = Self::load_event_dispatcher(&lua)?;
         Ok(Self {
             lua,
-            spawns: HashMap::new(),
-            init_scripts: Vec::new(),
+            initializers: HashMap::new(),
+            module_initializers: Vec::new(),
             event_dispatcher,
         }
         .init_api()
@@ -230,17 +232,27 @@ impl ScriptEngine {
                 })?,
         )?;
 
+        ui.set(
+            "clear",
+            self.lua.create_function(move |_, ui: AnyUserData| {
+                ui.borrow_mut_scoped(|ui: &mut UiConstructor| {
+                    ui.clear();
+                })
+            })?,
+        )?;
+
         self.lua.globals().set("api", api)?;
         self.lua.globals().set("ui", ui)?;
 
         Ok(self)
     }
 
-    pub fn load_script(&mut self, block_id: u32, src: &str) -> mlua::Result<()> {
-        self.lua.load(src).exec()?;
-        let spawn = self.lua.globals().get::<mlua::Function>(events::INIT)?;
-        self.spawns
-            .insert(block_id, self.lua.create_registry_value(spawn)?);
+    pub fn load_script(&mut self, block_id: u32, code: &str) -> mlua::Result<()> {
+        let env = self.create_env_for_code(code)?;
+        self.lua.load(code).exec()?;
+        let init = env.get::<mlua::Function>(events::INIT)?;
+        self.initializers
+            .insert(block_id, self.lua.create_registry_value(init)?);
         Ok(())
     }
 
@@ -270,8 +282,37 @@ impl ScriptEngine {
             ecs.query_one_mut::<(&BlockType, &Position, Option<&NetNode>)>(entity)
         {
             self.lua
-                .registry_value::<mlua::Function>(&self.spawns[&btype.0])?
+                .registry_value::<mlua::Function>(&self.initializers[&btype.0])?
                 .call::<()>((self.create_table(&entity, btype, pos, node)?, entity.id()))?;
+        }
+
+        Ok(())
+    }
+
+    pub fn load_init_script(&mut self, code: &str) -> mlua::Result<()> {
+        let env = self.create_env_for_code(code)?;
+        if let Ok(v) = env.get::<mlua::Value>(ON_INIT) {
+            if let Some(f) = v.as_function() {
+                self.module_initializers
+                    .push(self.lua.create_registry_value(f)?);
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn run_init_functions(
+        &mut self,
+        ecs: &mut Ecs,
+        ui: &mut UiConstructor,
+    ) -> mlua::Result<()> {
+        for key in &self.module_initializers {
+            let func = self.lua.registry_value::<mlua::Function>(key)?;
+            self.lua.scope(|scope| {
+                let ecs_ud = scope.create_any_userdata_ref(ecs)?;
+                let ui_ud = scope.create_any_userdata_ref_mut(ui)?;
+                func.call::<()>((ecs_ud, ui_ud))
+            })?;
         }
 
         Ok(())
@@ -286,17 +327,6 @@ impl ScriptEngine {
 
         self.lua.load(code).set_environment(env.clone()).exec()?;
         Ok(env)
-    }
-
-    pub fn load_init_script(&mut self, code: &str) -> mlua::Result<()> {
-        let env = self.create_env_for_code(code)?;
-        if let Ok(v) = env.get::<mlua::Value>("on_init") {
-            if let Some(f) = v.as_function() {
-                self.init_scripts.push(self.lua.create_registry_value(f)?);
-            }
-        }
-
-        Ok(())
     }
 
     fn create_table(
@@ -332,22 +362,5 @@ impl ScriptEngine {
         }
 
         Ok(block_table)
-    }
-
-    pub fn run_init_functions(
-        &mut self,
-        ecs: &mut Ecs,
-        ui: &mut UiConstructor,
-    ) -> mlua::Result<()> {
-        for key in &self.init_scripts {
-            let func = self.lua.registry_value::<mlua::Function>(key)?;
-            self.lua.scope(|scope| {
-                let ecs_ud = scope.create_any_userdata_ref(ecs)?;
-                let ui_ud = scope.create_any_userdata_ref_mut(ui)?;
-                func.call::<()>((ecs_ud, ui_ud))
-            })?;
-        }
-
-        Ok(())
     }
 }

@@ -65,31 +65,31 @@ impl Registry {
             mods: HashMap::new(),
         };
 
-        r.mods
-            .insert("photonical".to_owned(), crate::mods::PHOTONICAL);
-        r.load_data(".");
-        // r.load_mods_data()?;
+        r.load_data(".")?;
+        r.load_mods_data()?;
 
         Ok(r)
     }
 
-    pub fn load_data(&mut self, rel_path: &str) {
+    pub fn load_data(&mut self, rel_path: &str) -> GameResult {
+        self.register_mod(
+            crate::mods::read_mod_info(&format!("{rel_path}/mod.toml"))?,
+            rel_path,
+        );
+
         let data_dir = std::path::PathBuf::from(format!("{rel_path}/resources/data"));
 
-        if let Err(e) = load_defs_from_dir::<BlockDef>(data_dir.join("blocks").as_path(), |def| {
+        load_defs_from_dir::<BlockDef>(data_dir.join("blocks").as_path(), |def| {
             self.register_block(def, rel_path)
-        }) {
-            eprintln!("Failed to load blocks: {e}");
-        }
+        })?;
 
-        if let Err(e) = load_defs_from_dir::<ItemDef>(data_dir.join("items").as_path(), |def| {
+        load_defs_from_dir::<ItemDef>(data_dir.join("items").as_path(), |def| {
             self.register_item(def, rel_path)
-        }) {
-            eprintln!("Failed to load items: {e}");
-        }
+        })?;
+
+        Ok(())
     }
 
-    /*
     fn load_mods_data(&mut self) -> GameResult {
         let mods_dir = std::path::Path::new("./mods/");
         if !mods_dir.exists() {
@@ -103,13 +103,19 @@ impl Registry {
             }
 
             if let Some(path) = mod_path.to_str() {
-                self.load_data(path);
+                self.load_data(path)?;
             }
         }
 
         Ok(())
     }
-    */
+
+    pub fn register_mod(&mut self, mut m: crate::mods::Mod, rel_path: &str) {
+        if let Some(original) = m.main_script {
+            m.main_script = Some(format!(r"{rel_path}/{original}"));
+            self.mods.insert(m.name.clone(), m);
+        }
+    }
 
     pub fn register_block(&mut self, mut def: BlockDef, rel_path: &str) {
         let original = def.texture.clone();
