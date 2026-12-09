@@ -21,8 +21,6 @@ impl Position {
     }
 }
 
-pub struct Table(pub Option<mlua::RegistryKey>);
-
 pub trait EnergyComponent {
     fn apply_to_network(&self, net_id: u32, networks: &mut HashMap<u32, Network>);
 

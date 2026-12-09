@@ -36,13 +36,10 @@ fn init_game(ctx: &mut ggez::Context, settings: Settings) -> GameResult<game::Ga
     let mut reg = defs::Registry::new()?;
 
     // Initialize the script engine
-    let mut script_engine = scripts::ScriptEngine::new();
-    defs::link_scripts(&reg, &mut script_engine);
-    script_engine
-        .init_api()
-        .expect("Error during Lua API initialization");
+    let mut script_engine = scripts::ScriptEngine::new()?;
+    defs::link_scripts(&reg, &mut script_engine)?;
 
-    // Initialize the atlaslet mut paths_list = defs::get_paths(&reg);
+    // Initialize the atlas
     let mut paths_list = defs::get_paths(&reg);
     for path in ui::PlayerUI::collect_ui_paths() {
         paths_list.insert(path);

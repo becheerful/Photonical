@@ -10,14 +10,14 @@ use crate::{
     defs::registry,
     ecs::{
         BlockType, Ecs, LightProperties, NetNode, Position, PowerConsumer, PowerProducer,
-        PowerStorage, Table, UV,
+        PowerStorage, UV,
     },
     game::SharedData,
     json::get_wavelength,
     network::{LightColor, get_color_from},
     player::Player,
     res::TEXTURE_SIZE,
-    scripts::LuaFunction,
+    scripts::events,
     world::World,
 };
 
@@ -139,9 +139,49 @@ impl PlayingState {
     }
 
     fn remove_block(&mut self, data: &mut SharedData, ctx: &Context, x: u16, y: u16) -> GameResult {
-        self.world.remove_entity(&mut data.ecs, x, y)?;
+        let mut x = x;
+        let mut y = y;
+
+        if let Some(entity) = self.world.get(x, y) {
+            let mut block_type = 0;
+
+            if let Ok((id, pos)) = data.ecs.query_one_mut::<(&BlockType, &Position)>(entity) {
+                block_type = id.0;
+                /*
+                 * Finds the top-left corner of the block in order
+                 * to correctly delete it from all the tiles it occupies.
+                 */
+                x = pos.0;
+                y = pos.1;
+            }
+
+            if let Err(e) = data.script_engine.emit(
+                events::DESTROY,
+                Some(block_type),
+                Some(entity.id()),
+                &mut self.world,
+                &mut data.ecs,
+                &mut data.ui,
+                (ctx.time.delta().as_secs_f32(),),
+            ) {
+                eprintln!("{e}");
+            }
+
+            if let Err(e) = data.ecs.despawn(entity) {
+                eprintln!("{e}");
+            }
+
+            let size = registry().get_block_directly(block_type)?.size;
+            for col in x..(x + size) {
+                for row in y..(y + size) {
+                    *self.world.get_mut(col, row) = None;
+                }
+            }
+        }
+
         crate::network::rebuild_networks(ctx, &mut self.world, &mut data.ecs)?;
         self.remove_from_dynamic_layer(data);
+
         Ok(())
     }
 
@@ -154,38 +194,25 @@ impl PlayingState {
         y: u16,
         size: u16,
         is_static_tile: bool,
-        dt: f32,
     ) -> GameResult {
         let index = self.world.map.index(x, y);
         let entity;
 
         match self.world.block_entities[index] {
             Some(e) => {
-                if let Err(err) = data.ecs.insert_one(e, Table(None)) {
-                    eprintln!("{err}");
-                }
-
                 entity = Some(e);
             }
 
             None => {
                 if is_static_tile {
                     entity = self.place_tile(index, raw_id, &mut data.ecs)?;
-                    if let Some(e) = entity {
-                        if let Err(err) = data.ecs.insert_one(e, Table(None)) {
-                            eprintln!("{err}");
-                        }
-                    }
                 } else {
                     let uv = data
                         .atlas
                         .make_texture_rect(&registry().get_block_directly(raw_id)?.texture)?;
                     let pos = Position(x, y);
-                    let e =
-                        data.ecs
-                            .spawn((uv.clone(), BlockType(raw_id), pos.clone(), Table(None)));
+                    let e = data.ecs.spawn((uv.clone(), BlockType(raw_id), pos.clone()));
                     self.place_block(ctx, &mut data.ecs, &uv, &pos, size, e)?;
-
                     entity = Some(e);
                 }
             }
@@ -195,14 +222,7 @@ impl PlayingState {
             return Ok(());
         };
 
-        if let Err(e) = data.script_engine.run_lua_function(
-            LuaFunction::Init,
-            &mut data.ecs,
-            &mut self.world,
-            &mut data.ui,
-            entity,
-            dt,
-        ) {
+        if let Err(e) = data.script_engine.spawn_block(entity, &mut data.ecs) {
             eprintln!("{e}");
         }
 
@@ -259,19 +279,20 @@ impl PlayingState {
         &mut self,
         data: &mut SharedData,
         ctx: &Context,
-        x: u16,
-        y: u16,
-        dt: f32,
+        mx: f32,
+        my: f32,
     ) -> GameResult {
+        let (x, y) = self.point_to_block_pos(mx, my);
         let Some(cur_block) = self.cur_block else {
             let entity = self.world.get_any(x, y);
-            if let Err(e) = data.script_engine.run_lua_function(
-                LuaFunction::MouseButtonDown,
-                &mut data.ecs,
-                &mut self.world,
+            if let Err(e) = data.script_engine.emit(
+                events::MOUSE_BUTTON_DOWN,
+                Some(data.ecs.get::<&BlockType>(entity).unwrap().0),
+                Some(entity.id()),
+                &self.world,
+                &data.ecs,
                 &mut data.ui,
-                entity,
-                dt,
+                (ctx.time.delta().as_secs_f32(),),
             ) {
                 eprintln!("{e}");
             }
@@ -352,7 +373,7 @@ impl PlayingState {
         }
 
         if bd.script.is_some() {
-            self.add_scripted_block(data, ctx, cur_block, x, y, bd.size, bd.editor_only, dt)?;
+            self.add_scripted_block(data, ctx, cur_block, x, y, bd.size, bd.editor_only)?;
         } else if !has_network {
             self.place_tile(index, cur_block, &mut data.ecs)?;
         }
@@ -364,13 +385,14 @@ impl PlayingState {
 impl super::State for PlayingState {
     fn update(&mut self, data: &mut SharedData, ctx: &mut Context) -> GameResult {
         self.player.camera.update();
-
-        if let Err(e) = data.script_engine.run_functions(
-            LuaFunction::Update,
-            &mut data.ecs,
-            &mut self.world,
+        if let Err(e) = data.script_engine.emit(
+            events::UPDATE,
+            None,
+            None,
+            &self.world,
+            &data.ecs,
             &mut data.ui,
-            ctx.time.delta().as_secs_f32(),
+            (ctx.time.delta().as_secs_f32(),),
         ) {
             eprintln!("{e}");
         }
@@ -508,8 +530,7 @@ impl super::State for PlayingState {
                     return Ok(());
                 }
 
-                let (x, y) = self.point_to_block_pos(mx, my);
-                self.handle_click_on_block(data, ctx, x, y, ctx.time.delta().as_secs_f32())?;
+                self.handle_click_on_block(data, ctx, mx, my)?;
             }
 
             MouseButton::Middle => {
@@ -550,15 +571,16 @@ impl super::State for PlayingState {
             let (x, y) = self.point_to_block_pos(mx, my);
             let entity = self.world.get_any(x, y);
 
-            if let Err(e) = data.script_engine.run_lua_function(
-                LuaFunction::MouseButtonUp,
-                &mut data.ecs,
-                &mut self.world,
+            if let Err(e) = data.script_engine.emit(
+                events::MOUSE_BUTTON_UP,
+                Some(data.ecs.get::<&BlockType>(entity).unwrap().0),
+                Some(entity.id()),
+                &self.world,
+                &data.ecs,
                 &mut data.ui,
-                entity,
-                ctx.time.delta().as_secs_f32(),
+                (ctx.time.delta().as_secs_f32(),),
             ) {
-                eprintln!("{e}")
+                eprintln!("{e}");
             }
 
             self.left_button_pressed = false;

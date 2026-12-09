@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
+use ggez::{GameError, GameResult};
 use hecs::Entity;
-use mlua::AnyUserData;
+use mlua::{AnyUserData, Lua, RegistryKey};
 
 use crate::{
     defs::registry,
@@ -10,47 +11,46 @@ use crate::{
     world::World,
 };
 
+const DISPATCH_FN: &str = "__dispatch";
+const EVENTS_PATH: &str = "./scripts/events.lua";
+
 mod param {
     // field names for scripts
     pub const STRING_ID: &str = "str_id";
     pub const BLOCK_INDEX_IN_REGISTRY: &str = "raw_id";
     pub const ENTITY_ID: &str = "entity_id";
+    pub const ENTITY: &str = "entity";
     pub const NETWORK_ID: &str = "net_id";
     pub const POSITION: &str = "pos";
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LuaFunction {
-    Init,
-    Update,
-    MouseButtonDown,
-    MouseButtonUp,
-}
-
-impl ToString for LuaFunction {
-    fn to_string(&self) -> String {
-        match self {
-            Self::Init => "init".to_owned(),
-            Self::Update => "update".to_owned(),
-            Self::MouseButtonDown => "on_mouse_button_down".to_owned(),
-            Self::MouseButtonUp => "on_mouse_button_up".to_owned(),
-        }
-    }
+pub mod events {
+    pub const INIT: &str = "init";
+    pub const DESTROY: &str = "destroy";
+    pub const UPDATE: &str = "update";
+    pub const MOUSE_BUTTON_DOWN: &str = "mouse_button_down";
+    pub const MOUSE_BUTTON_UP: &str = "mouse_button_up";
 }
 
 pub struct ScriptEngine {
     lua: mlua::Lua,
-    scripts: HashMap<LuaFunction, HashMap<u32, mlua::RegistryKey>>,
-    init_scripts: Vec<mlua::RegistryKey>,
+    spawns: HashMap<u32, RegistryKey>,
+    init_scripts: Vec<RegistryKey>,
+    event_dispatcher: RegistryKey,
 }
 
 impl ScriptEngine {
-    pub fn new() -> Self {
-        Self {
-            lua: mlua::Lua::new(),
-            scripts: HashMap::new(),
+    pub fn new() -> GameResult<Self> {
+        let lua = mlua::Lua::new();
+        let event_dispatcher = Self::load_event_dispatcher(&lua)?;
+        Ok(Self {
+            lua,
+            spawns: HashMap::new(),
             init_scripts: Vec::new(),
+            event_dispatcher,
         }
+        .init_api()
+        .map_err(|_| GameError::CustomError("Unable to initialize Lua API".to_owned()))?)
     }
 
     pub fn json_to_lua(&self, v: &serde_json::Value) -> mlua::Result<mlua::Value> {
@@ -86,7 +86,28 @@ impl ScriptEngine {
         }
     }
 
-    pub fn init_api(&mut self) -> mlua::Result<()> {
+    fn load_event_dispatcher(lua: &Lua) -> GameResult<RegistryKey> {
+        if let Ok(code) = std::fs::read_to_string(EVENTS_PATH) {
+            lua.load(code)
+                .exec()
+                .map_err(|e| GameError::CustomError(e.to_string()))?;
+
+            let dispatch = lua
+                .globals()
+                .get::<mlua::Function>(DISPATCH_FN)
+                .map_err(|_| GameError::CustomError("Unable to get event dispatcher".to_owned()))?;
+
+            return Ok(lua.create_registry_value(dispatch).map_err(|_| {
+                GameError::CustomError("Unable to initialize event dispatcher".to_owned())
+            })?);
+        }
+
+        Err(GameError::FilesystemError(format!(
+            "File `{EVENTS_PATH}` not found"
+        )))
+    }
+
+    fn init_api(self) -> mlua::Result<Self> {
         let api = self.lua.create_table()?;
         let ui = self.lua.create_table()?;
 
@@ -160,26 +181,6 @@ impl ScriptEngine {
         )?;
 
         api.set(
-            "get_entity_table",
-            self.lua
-                .create_function(move |lua, (ecs, entity): (AnyUserData, u64)| {
-                    ecs.borrow_scoped(|ecs: &Ecs| {
-                        if let Some(key) = &ecs
-                            .get::<&crate::ecs::Table>(Entity::from_bits(entity).unwrap())
-                            .expect("Entity not found")
-                            .0
-                        {
-                            return Ok(mlua::Value::Table(
-                                lua.registry_value::<mlua::Table>(&key)?,
-                            ));
-                        }
-
-                        Ok(mlua::Value::Nil)
-                    })?
-                })?,
-        )?;
-
-        api.set(
             "get_raw_id",
             self.lua
                 .create_function(move |_, (ecs, entity): (AnyUserData, u64)| {
@@ -232,22 +233,45 @@ impl ScriptEngine {
         self.lua.globals().set("api", api)?;
         self.lua.globals().set("ui", ui)?;
 
+        Ok(self)
+    }
+
+    pub fn load_script(&mut self, block_id: u32, src: &str) -> mlua::Result<()> {
+        self.lua.load(src).exec()?;
+        let spawn = self.lua.globals().get::<mlua::Function>(events::INIT)?;
+        self.spawns
+            .insert(block_id, self.lua.create_registry_value(spawn)?);
         Ok(())
     }
 
-    fn load_lua_function(
-        &mut self,
-        env: &mlua::Table,
-        block_id: u32,
-        name: LuaFunction,
+    pub fn emit(
+        &self,
+        event: &str,
+        listener: Option<u32>,
+        id: Option<u32>,
+        world: &crate::world::World,
+        ecs: &Ecs,
+        ui: &mut crate::ui::UiConstructor,
+        args: impl mlua::IntoLuaMulti,
     ) -> mlua::Result<()> {
-        if let Ok(v) = env.get::<mlua::Value>(name.to_string()) {
-            if let Some(f) = v.as_function() {
-                self.scripts
-                    .entry(name)
-                    .or_default()
-                    .insert(block_id, self.lua.create_registry_value(f)?);
-            }
+        let dispatch = self
+            .lua
+            .registry_value::<mlua::Function>(&self.event_dispatcher)?;
+        self.lua.scope(|scope| {
+            let world_ud = scope.create_any_userdata_ref(world)?;
+            let ecs_ud = scope.create_any_userdata_ref(ecs)?;
+            let ui_ud = scope.create_any_userdata_ref_mut(ui)?;
+            dispatch.call::<()>((event, listener, id, world_ud, ecs_ud, ui_ud, args))
+        })
+    }
+
+    pub fn spawn_block(&mut self, entity: Entity, ecs: &mut Ecs) -> mlua::Result<()> {
+        if let Ok((btype, pos, node)) =
+            ecs.query_one_mut::<(&BlockType, &Position, Option<&NetNode>)>(entity)
+        {
+            self.lua
+                .registry_value::<mlua::Function>(&self.spawns[&btype.0])?
+                .call::<()>((self.create_table(&entity, btype, pos, node)?, entity.id()))?;
         }
 
         Ok(())
@@ -275,26 +299,17 @@ impl ScriptEngine {
         Ok(())
     }
 
-    pub fn load_scripts(&mut self, block_id: u32, code: &str) -> mlua::Result<()> {
-        let env = self.create_env_for_code(code)?;
-        self.load_lua_function(&env, block_id, LuaFunction::Init)?;
-        self.load_lua_function(&env, block_id, LuaFunction::Update)?;
-        self.load_lua_function(&env, block_id, LuaFunction::MouseButtonDown)?;
-        self.load_lua_function(&env, block_id, LuaFunction::MouseButtonUp)?;
-        Ok(())
-    }
-
     fn create_table(
         &self,
         entity: &Entity,
         id: &BlockType,
         pos: &Position,
-        table: &mut crate::ecs::Table,
         node: Option<&NetNode>,
     ) -> mlua::Result<mlua::Table> {
         let block_table = self.lua.create_table()?;
 
-        block_table.set(param::ENTITY_ID, entity.to_bits().get())?;
+        block_table.set(param::ENTITY_ID, entity.id())?;
+        block_table.set(param::ENTITY, entity.to_bits().get())?;
         block_table.set(
             param::STRING_ID,
             registry().get_block_directly(id.0).unwrap().id.clone(),
@@ -316,8 +331,6 @@ impl ScriptEngine {
             block_table.set(key.to_owned(), self.json_to_lua(value)?)?;
         }
 
-        table.0 = Some(self.lua.create_registry_value(block_table.clone())?);
-
         Ok(block_table)
     }
 
@@ -333,110 +346,6 @@ impl ScriptEngine {
                 let ui_ud = scope.create_any_userdata_ref_mut(ui)?;
                 func.call::<()>((ecs_ud, ui_ud))
             })?;
-        }
-
-        Ok(())
-    }
-
-    pub fn run_lua_function(
-        &mut self,
-        name: LuaFunction,
-        ecs: &mut Ecs,
-        world: &mut World,
-        ui: &mut UiConstructor,
-        entity: Entity,
-        dt: f32,
-    ) -> mlua::Result<()> {
-        let Some(fn_group) = self.scripts.get(&name) else {
-            return Ok(());
-        };
-
-        if let Ok((id, pos, table, node)) = ecs.query_one_mut::<(
-            &BlockType,
-            &Position,
-            &mut crate::ecs::Table,
-            Option<&NetNode>,
-        )>(entity)
-        {
-            let Some(func) = fn_group
-                .get(&id.0)
-                .and_then(|k| self.lua.registry_value::<mlua::Function>(k).ok())
-            else {
-                return Ok(());
-            };
-
-            let table = if let Some(key) = &table.0 {
-                let t = self.lua.registry_value::<mlua::Table>(&key)?;
-
-                // Should to be updated every time, because the networks are rebuilt when a block is placed.
-                if let Some(n) = node {
-                    t.set(param::NETWORK_ID, n.0)?;
-                }
-
-                t
-            } else {
-                self.create_table(&entity, id, pos, table, node)?
-            };
-
-            self.lua.scope(|scope| {
-                let world_ud = scope.create_any_userdata_ref(world)?;
-                let ecs_ud = scope.create_any_userdata_ref(ecs)?;
-                let ui_ud = scope.create_any_userdata_ref(ui)?;
-                func.call::<()>((world_ud, ecs_ud, ui_ud, table, dt))
-            })?;
-        }
-
-        Ok(())
-    }
-
-    pub fn run_functions(
-        &mut self,
-        name: LuaFunction,
-        ecs: &mut Ecs,
-        world: &mut World,
-        ui: &mut UiConstructor,
-        dt: f32,
-    ) -> mlua::Result<()> {
-        let Some(fn_group) = self.scripts.get(&name) else {
-            return Ok(());
-        };
-
-        let mut block_groups: HashMap<u32, Vec<mlua::Table>> = HashMap::new();
-
-        for (entity, (id, pos, table, node)) in ecs.query_mut::<(
-            &BlockType,
-            &Position,
-            &mut crate::ecs::Table,
-            Option<&NetNode>,
-        )>() {
-            let table = if let Some(key) = &table.0 {
-                let table = self.lua.registry_value::<mlua::Table>(&key)?;
-
-                // Should to be updated every time, because the networks are rebuilt when a block is placed.
-                if let Some(n) = node {
-                    table.set(param::NETWORK_ID, n.0)?;
-                }
-
-                table
-            } else {
-                self.create_table(&entity, id, pos, table, node)?
-            };
-
-            block_groups.entry(id.0).or_default().push(table);
-        }
-
-        for (block_type, entities) in block_groups {
-            if let Some(func) = fn_group
-                .get(&block_type)
-                .and_then(|k| self.lua.registry_value::<mlua::Function>(k).ok())
-            {
-                self.lua.scope(|scope| {
-                    let world_ud = scope.create_any_userdata_ref(world)?;
-                    let ecs_ud = scope.create_any_userdata_ref(ecs)?;
-                    let ui_ud = scope.create_any_userdata_ref(ui)?;
-                    func.call::<()>((world_ud, ecs_ud, ui_ud, entities, dt))
-                })?;
-            }
         }
 
         Ok(())

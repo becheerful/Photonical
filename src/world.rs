@@ -27,35 +27,6 @@ impl World {
         })
     }
 
-    pub fn remove_entity(&mut self, ecs: &mut Ecs, mut x: u16, mut y: u16) -> GameResult {
-        if let Some(entity) = self.get(x, y) {
-            let mut block_type = 0;
-
-            if let Ok((id, pos)) = ecs.query_one_mut::<(&BlockType, &Position)>(entity) {
-                block_type = id.0;
-                /*
-                 * Finds the top-left corner of the block in order
-                 * to correctly delete it from all the tiles it occupies.
-                 */
-                x = pos.0;
-                y = pos.1;
-            }
-
-            if let Err(e) = ecs.despawn(entity) {
-                eprintln!("{e}");
-            }
-
-            let size = registry().get_block_directly(block_type)?.size;
-            for col in x..(x + size) {
-                for row in y..(y + size) {
-                    *self.get_mut(col, row) = None;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
     pub fn check_for_space(&self, x: u16, y: u16, size: u16) -> bool {
         if x + size > self.map.width || y + size > self.map.height {
             return false;

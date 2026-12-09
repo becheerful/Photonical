@@ -1,20 +1,24 @@
-function update(world, ecs, _uic, miners, dt)
-    for _, miner in ipairs(miners) do
+function init(ithis)
+    events.register_instance(ithis.raw_id, ithis.entity_id, ithis)
+    events.on("update", ithis.raw_id, function(this, world, ecs, _uic, dt)
         if api.get_str_id(
-                api.get_raw_id(ecs, api.get_tile_uid_at(world, miner.pos[1], miner.pos[2]))
-            ) ~= miner.source then
-            goto continue
+                api.get_raw_id(ecs, api.get_tile_uid_at(world, this.pos[1], this.pos[2]))
+            ) ~= this.source then
+            return
         end
 
-        miner.timer = miner.timer + dt
-        if miner.timer >= miner.working_time then
-            miner.timer = 0
-            miner.stored = miner.stored + 1
+        this.timer = this.timer + dt
+        if this.timer >= this.working_time then
+            this.timer = 0
+            this.stored = this.stored + 1
         end
-        ::continue::
-    end
-end
+    end)
 
-function on_mouse_button_down(_world, _ecs, _uic, miner, _dt)
-    print("Stored: " .. miner.stored)
+    events.on("mouse_button_down", ithis.raw_id, function(this, _world, _ecs, _uic, _dt)
+        print("Stored: " .. this.stored)
+    end)
+
+    events.on("destroy", ithis.raw_id, function(this, id, _world, _ecs, _uic, _dt)
+        events.unregister_instance(this.raw_id, this.entity_id)
+    end)
 end

@@ -217,7 +217,10 @@ pub fn gen_uv_cache(registry: &mut Registry, atlas: &crate::res::Atlas) -> GameR
     Ok(())
 }
 
-pub fn link_scripts(registry: &Registry, script_engine: &mut crate::scripts::ScriptEngine) {
+pub fn link_scripts(
+    registry: &Registry,
+    script_engine: &mut crate::scripts::ScriptEngine,
+) -> GameResult {
     for path in registry
         .mods
         .values()
@@ -225,21 +228,23 @@ pub fn link_scripts(registry: &Registry, script_engine: &mut crate::scripts::Scr
         .collect::<Vec<_>>()
     {
         if let Ok(code) = std::fs::read_to_string(path) {
-            if let Err(e) = script_engine.load_init_script(&code) {
-                eprintln!("{e}");
-            }
+            script_engine
+                .load_init_script(&code)
+                .map_err(|e| GameError::CustomError(e.to_string()))?;
         }
     }
 
     for (i, def) in registry.blocks.iter().enumerate() {
         if let Some(script_path) = &def.script {
             if let Ok(code) = std::fs::read_to_string(script_path) {
-                if let Err(e) = script_engine.load_scripts(i as u32, &code) {
-                    eprintln!("{e}");
-                }
+                script_engine
+                    .load_script(i as u32, &code)
+                    .map_err(|e| GameError::CustomError(e.to_string()))?;
             } else {
                 eprintln!("Script '{script_path}' not found");
             }
         }
     }
+
+    Ok(())
 }
